@@ -15,8 +15,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardRow, buildData, gateCheck, publicRow } from './lib/board.ts';
-import { calibrate, score } from './lib/model.ts';
-import { parseSnapshot } from './lib/snapshot.ts';
+import { calibrate, score, slugOrder, verdict } from './lib/model.ts';
+import { parseSnapshot, type Snapshot } from './lib/snapshot.ts';
 import { classify } from './lib/universe.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
@@ -43,11 +43,26 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const uni = classify(snapshot);
-const cal = calibrate(snapshot);
-const scored = uni.rank.map((p) => ({ p, f: score(p, snapshot.as_of, cal) }));
-scored.sort((a, b) => b.f.implied - a.f.implied || (a.p.slug < b.p.slug ? -1 : 1));
-const rows = scored.map((s, i) => boardRow(s.p, i + 1, snapshot, cal, s.f));
+function build(snap: Snapshot) {
+  const universe = classify(snap);
+  const cal = calibrate(snap);
+  const candidates = universe.rank.map((p) => ({
+    p, slug: p.slug, value: score(cal.bySlug.get(p.slug)!, cal.fit, cal.odds, cal.floor, cal.growth),
+  }));
+  candidates.sort((a, b) => b.value.implied - a.value.implied || slugOrder(a, b));
+  const ranked = candidates.map(({ p, value }, i) => boardRow(p, i + 1, snap, cal, value));
+  const rows = ranked.map((row) => ({ ...row, verdict: verdict(row, ranked) }));
+  const data = buildData(snap, universe, cal, rows);
+  const boardText = JSON.stringify({ model_version: data.meta.model_version, as_of: snap.as_of, rows: rows.map(publicRow) });
+  return { rows, data, boardText, dataText: JSON.stringify(data) };
+}
+const first = build(snapshot);
+const second = build(snapshot);
+if (first.boardText !== second.boardText || first.dataText !== second.dataText) {
+  process.stderr.write('token radar: in-process builds differ\n');
+  process.exit(1);
+}
+const { rows, data } = first;
 const issue = gateCheck(rows, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -55,11 +70,8 @@ if (issue !== null) {
 }
 
 mkdirSync(out, { recursive: true });
-writeFileSync(
-  join(out, 'board.json'),
-  `${JSON.stringify({ model_version: 'radar-2', as_of: snapshot.as_of, rows: rows.map(publicRow) })}\n`,
-);
-writeFileSync(join(out, 'data.js'), `window.RADAR=${JSON.stringify(buildData(snapshot, uni, cal, rows))};\n`);
+writeFileSync(join(out, 'board.json'), first.boardText + '\n');
+writeFileSync(join(out, 'data.js'), `window.RADAR=${JSON.stringify({ ...data, selfcheck: { identical: true } })};\n`);
 
 /** Copy a directory's regular files into `to`, recursively, sorted, skipping dot names. */
 function copyDir(from: string, to: string): string[] {
@@ -104,6 +116,6 @@ writeFileSync(
 );
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${rows.length} rows ranked (${uni.live.length} live set aside, ${uni.aside.length} aside)\n` +
+  `token radar: lanes ${Object.values(data.lanes).join(' + ')} = ${snapshot.protocols.length}; in-process double build identical ✓\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

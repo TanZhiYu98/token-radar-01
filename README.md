@@ -11,15 +11,14 @@ exclusion rules by an implied value, and writes the ranked board
 (`board.json`), the dashboard's data (`data.js`), a static offline dashboard
 (`dashboard/`) and the judge's dossier (`dossier.json`).
 
-The value model ("radar-2") is one formula from the snapshot's own figures:
-log-dampened TVL, a category multiple calibrated on the snapshot's live
-tokens (shrunk toward the global median), 7-day growth relative to the
-category median, time with no token, chain breadth, and a family factor when
-a sibling token already trades. Every row carries a 7-step farm plan with
-dollar costs and times, computed from the protocol's own chains, TVL, age
-and category. The dashboard (board, detail, live-token and model views)
-recomputes every row's value in the page and shows whether it matches the
-board. Two runs write identical bytes.
+Radar-3 fits a log-log TVL curve on the snapshot's 128 priced tokens and
+applies a capped tilt for 7-day growth relative to the category median.
+Category and time without a recorded token inform launch odds, which the
+dashboard shows alongside implied value and odds-weighted EV. Every ranked
+protocol has a seven-step farm plan with costs, transaction counts, and
+timing. The board, detail, model, and ledger views include a browser
+recompute of the published results. Each build also checks that it can
+produce identical board and data bytes twice in one process.
 
 Run: `mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>`
 

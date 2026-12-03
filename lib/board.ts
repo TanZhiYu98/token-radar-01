@@ -3,72 +3,32 @@
 
 import { type Protocol, type Snapshot } from './snapshot.ts';
 import { farmPlan } from './farm.ts';
-import { backtest, score, type Calib, type Factors } from './model.ts';
+import { calibrate, peers, score, verdict } from './model.ts';
+import { tokenStems, type Universe } from './universe.ts';
 
-export interface BoardRow {
-  rank: number;
-  slug: string;
-  name: string;
-  implied_value_usd: number;
-  segment: 'watchlist' | 'early';
-  category: string | null;
-  chains: string[];
-  tvl_usd: number;
-  change_7d: number | null;
-  listed_at: string | null;
-  age_days: number | null;
-  factors: { t_eff: number; m_cat: number; g_rel: number; G: number; A: number; B: number; S: number };
-  steps: { text: string; cost_usd: number; minutes: number; days?: number }[];
-  farm_steps: string[];
-  plan_total: { cost_usd: number; minutes: number; days: number };
-}
+type Calibration = ReturnType<typeof calibrate>;
 
-/** Round to 6 significant digits (deterministic, compact). */
-export function sig6(x: number): number {
-  if (x === 0) return 0;
-  return Number.parseFloat(x.toPrecision(6));
-}
-
-/** One ranked row: score, rank, farm plan, factors. */
-export function boardRow(
-  p: Protocol,
-  rank: number,
-  snap: Snapshot,
-  cal: Calib,
-  f: Factors,
-): BoardRow {
-  const plan = farmPlan(p, snap.as_of, cal.cats[p.category ?? 'Other']?.gMed ?? cal.gAll);
+export function boardRow(p: Protocol, rank: number, snap: Snapshot, cal: Calibration, f: ReturnType<typeof score>) {
+  const proto = cal.bySlug.get(p.slug)!;
+  const gMed = cal.growth.medians[proto.category] ?? cal.growth.global;
+  const plan = farmPlan(p, snap.as_of, gMed);
+  const lane = snap.watchlist.includes(p.slug) ? 'watchlist' : 'early';
+  const odds = Number(f.odds.toFixed(4));
   return {
-    rank,
-    slug: p.slug,
-    name: p.name,
-    implied_value_usd: f.implied,
-    segment: snap.watchlist.includes(p.slug) ? 'watchlist' : 'early',
-    category: p.category,
-    chains: p.chains,
-    tvl_usd: p.tvl_usd,
-    change_7d: p.change_7d,
-    listed_at: p.listed_at,
-    age_days: f.age,
-    factors: {
-      t_eff: sig6(f.tEff),
-      m_cat: sig6(f.m),
-      g_rel: sig6(f.d),
-      G: sig6(f.G),
-      A: sig6(f.A),
-      B: sig6(f.B),
-      S: sig6(f.S),
-    },
-    steps: plan.steps,
-    farm_steps: plan.farm_steps,
-    plan_total: plan.total,
+    rank, slug: p.slug, name: p.name, implied_value_usd: f.implied, implied_usd: f.implied,
+    implied: f.implied, odds, launch_odds: odds, ev: f.ev, share_now: f.now,
+    lane, segment: lane, category: p.category, chains: p.chains, tvl_usd: p.tvl_usd,
+    change_7d: p.change_7d, listed_at: p.listed_at, age_days: proto.age,
+    factors: { vfit: f.vfit, G: f.G, rc: f.rc, rb: f.rb, end: f.end },
+    peers: peers(proto, cal.points, cal.fit, cal.floor),
+    steps: plan.steps, farm_steps: plan.farm_steps, plan_total: plan.total, totals: plan.totals,
   };
 }
 
-/** The row as it goes into board.json: no structured steps. */
-export function publicRow(row: BoardRow): Omit<BoardRow, 'steps'> {
-  const { steps: _steps, ...rest } = row;
-  return rest;
+export type BoardRow = ReturnType<typeof boardRow> & { verdict: ReturnType<typeof verdict> };
+
+export function publicRow({ steps: _steps, ...row }: BoardRow) {
+  return row;
 }
 
 /** The gate's board rules, checked before anything is written. Null means pass. */
@@ -78,6 +38,7 @@ export function gateCheck(rows: BoardRow[], snap: Snapshot): string | null {
   const slugs = new Set(snap.protocols.map((p) => p.slug));
   const seen = new Set<string>();
   for (const r of rows) {
+    if (!(r.odds > 0 && r.odds <= 1 && r.ev <= r.implied)) return `invalid odds or EV for ${r.slug}`;
     if (!slugs.has(r.slug)) return `row slug ${r.slug} is not in the snapshot`;
     if (seen.has(r.slug)) return `row slug ${r.slug} appears twice`;
     seen.add(r.slug);
@@ -110,106 +71,26 @@ export function gateCheck(rows: BoardRow[], snap: Snapshot): string | null {
   return null;
 }
 
-export interface RadarData {
-  meta: {
-    as_of: string;
-    source: string;
-    floor: number;
-    counts: { protocols: number; watchlist: number; ranked: number; live: number; aside: number };
-    model_version: string;
-  };
-  K: Record<string, number>;
-  cal: { mAll: number; gAll: number; lnAll: number; stems: string[] };
-  categories: { name: string; n: number; raw: number | null; m: number; gN: number; gMed: number; count: number; ranked: number }[];
-  rows: Omit<BoardRow, 'steps'>[];
-  live: { slug: string; name: string; category: string | null; chains: string[]; tvl: number; mcap: number | null; symbol: string | null; change_7d: number | null; model: number }[];
-  aside: { slug: string; name: string; category: string | null; tvl: number; reason: string }[];
-  backtest: { n: number; medianRatio: number };
-}
-
-/** Everything the dashboard needs, as one JSON payload for data.js. */
-export function buildData(
-  snap: Snapshot,
-  uni: { rank: Protocol[]; live: Protocol[]; aside: { p: Protocol; reason: string }[] },
-  cal: Calib,
-  rows: BoardRow[],
-): RadarData {
-  const rankedByCat = new Map<string, number>();
-  for (const r of rows) rankedByCat.set(r.category ?? 'Other', (rankedByCat.get(r.category ?? 'Other') ?? 0) + 1);
-  const countByCat = new Map<string, number>();
-  for (const p of snap.protocols) countByCat.set(p.category ?? 'Other', (countByCat.get(p.category ?? 'Other') ?? 0) + 1);
-  const categories = Object.keys(cal.cats)
-    .sort()
-    .map((name) => {
-      const c = cal.cats[name]!;
-      return {
-        name,
-        n: c.n,
-        raw: c.raw,
-        m: c.m,
-        gN: c.gN,
-        gMed: c.gMed,
-        count: countByCat.get(name) ?? 0,
-        ranked: rankedByCat.get(name) ?? 0,
-      };
-    });
+export function buildData(snap: Snapshot, uni: Universe, cal: Calibration, rows: BoardRow[]) {
+  const watchlist = rows.filter((r) => r.lane === 'watchlist').length;
+  const lanes = { watchlist, early: rows.length - watchlist, trades: uni.live.length, aside: uni.aside.length };
+  const slugs = [...rows, ...uni.live, ...uni.aside.map(({ p }) => p)].map((p) => p.slug);
+  if (slugs.length !== snap.protocols.length || new Set(slugs).size !== slugs.length) {
+    throw new Error('ledger lanes must partition the snapshot');
+  }
   return {
     meta: {
-      as_of: snap.as_of,
-      source: snap.source,
-      floor: snap.floor_usd,
-      counts: {
-        protocols: snap.protocols.length,
-        watchlist: snap.watchlist.length,
-        ranked: rows.length,
-        live: uni.live.length,
-        aside: uni.aside.length,
-      },
-      model_version: 'radar-2',
+      as_of: snap.as_of, source: snap.source, floor: snap.floor_usd, model_version: 'radar-3',
+      counts: { protocols: slugs.length, watchlist: snap.watchlist.length, ranked: rows.length, live: lanes.trades, aside: lanes.aside },
     },
-    K: {
-      elasticity: 0.85,
-      shrink: 6,
-      mMin: 0.05,
-      mMax: 1.5,
-      gAmp: 0.3,
-      gScale: 25,
-      gMinReports: 5,
-      aYoung: 0.55,
-      aRampDays: 365,
-      aPeakEnd: 730,
-      aDecayDays: 1095,
-      aFloor: 0.7,
-      aUnknown: 0.8,
-      bPerDoubling: 0.05,
-      bMax: 1.25,
-      sFamily: 0.6,
-    },
-    // Full precision here: the dashboard recomputes every row from these
-    // numbers, and 6-figure rounding would move large implied values by more
-    // than the page's |diff| <= 1 check allows. (Board rows keep sig6 factors
-    // for display; the recompute uses raw fields + this calibration.)
-    cal: { mAll: cal.mAll, gAll: cal.gAll, lnAll: cal.lnAll, stems: [...cal.tokenStems].sort() },
-    categories,
-    rows,
+    cal: { gAll: cal.growth.global, stems: [...tokenStems(uni.live)].sort() },
+    categories: cal.categories.map(({ name }) => ({ name, gMed: cal.growth.medians[name] ?? cal.growth.global })),
+    watchlist: snap.watchlist, rows, lanes, pool: cal.pool, fit: cal.fit, odds: cal.odds, checks: cal.checks,
     live: uni.live.map((p) => ({
-      slug: p.slug,
-      name: p.name,
-      category: p.category,
-      chains: p.chains,
-      tvl: p.tvl_usd,
-      mcap: p.mcap_usd,
-      symbol: p.symbol,
-      change_7d: p.change_7d,
-      model: score(p, snap.as_of, cal).implied,
+      slug: p.slug, name: p.name, category: p.category, chains: p.chains, tvl: p.tvl_usd,
+      mcap: p.mcap_usd, symbol: p.symbol, change_7d: p.change_7d, odds: 1,
+      model: score(cal.bySlug.get(p.slug)!, cal.fit, cal.odds, cal.floor, cal.growth).implied,
     })),
-    aside: uni.aside.map(({ p, reason }) => ({
-      slug: p.slug,
-      name: p.name,
-      category: p.category,
-      tvl: p.tvl_usd,
-      reason,
-    })),
-    backtest: backtest(uni.live, snap.as_of, cal),
+    aside: uni.aside.map(({ p, reason }) => ({ slug: p.slug, name: p.name, category: p.category, tvl: p.tvl_usd, reason })),
   };
 }

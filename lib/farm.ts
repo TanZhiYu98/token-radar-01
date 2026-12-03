@@ -5,7 +5,6 @@
 
 import type { Protocol } from './snapshot.ts';
 import { ageDays } from './snapshot.ts';
-import type { CategoryCalib } from './model.ts';
 
 /** Typical cost of one simple transaction on a chain, in USD. */
 const GAS: Record<string, number> = {
@@ -40,12 +39,15 @@ export interface Step {
   cost_usd: number;
   minutes: number;
   days?: number;
+  day: number | string;
+  tx: number;
 }
 
 export interface Plan {
   steps: Step[];
   farm_steps: string[];
   total: { cost_usd: number; minutes: number; days: number };
+  totals: { spend: number; capital: number; tx: number; hours: number; hold: number };
 }
 
 type Arch =
@@ -148,7 +150,7 @@ export function fmtBig(n: number): string {
   return `$${Math.round(n)}`;
 }
 
-function fmtTime(s: Step): string {
+function fmtTime(s: Pick<Step, 'minutes' | 'days'>): string {
   const mins =
     s.minutes >= 60
       ? `${(s.minutes / 60).toFixed(s.minutes % 60 === 0 ? 0 : 1)}h`
@@ -171,7 +173,7 @@ function gasOf(chain: string): number {
 
 /** One step as a board string: text + cost + time, cut to 600 chars at a word boundary. */
 export function stepString(s: Step): string {
-  const full = `${s.text} Cost: ${fmtUsd(s.cost_usd)}. Time: ${fmtTime(s)}.`.trim();
+  const full = `${s.text} Day ${s.day}. ${s.tx} tx. Cost: ${fmtUsd(s.cost_usd)}. Time: ${fmtTime(s)}.`.trim();
   if (full.length <= 600) return full;
   const cut = full.slice(0, 597);
   const lastSpace = cut.lastIndexOf(' ');
@@ -197,7 +199,8 @@ export function farmPlan(
   const gas = home.gas;
   const hold = age === null ? 90 : age < 180 ? 120 : age <= 730 ? 90 : 60;
   const weeks = Math.ceil(hold / 7);
-  const txs = 4 + weeks;
+  const tx = { fund: 2, verify: 0, core: 2, weekly: weeks, breadth: 2, exit: 1, close: 0 };
+  const txs = Object.values(tx).reduce((total, count) => total + count, 0);
   const tier = p.tvl_usd < 25e6 ? 250 : p.tvl_usd < 100e6 ? 500 : p.tvl_usd < 1e9 ? 1000 : 2000;
   const capital = Math.max(tier, ceil50((gas * txs) / 0.02));
   const exitTvl = Math.round((0.8 * p.tvl_usd) / 1e5) / 10; // $0.1M units
@@ -213,27 +216,31 @@ export function farmPlan(
   const bridge = home.name !== 'Ethereum' && gas < 1 ? 5 : 0;
   steps.push({
     text: `Fund a fresh wallet on ${home.name} with ${capStr} USDC plus ${fmtUsd(gas * txs)} for gas.`,
-    cost_usd: Math.round((gas * 2 + bridge) * 100) / 100,
+    day: 0, tx: tx.fund,
+    cost_usd: Math.round((gas * tx.fund + bridge) * 100) / 100,
     minutes: 20,
   });
   // 2 Verify
   steps.push({
     text: `Open ${p.name} from its DefiLlama page (listed ${p.listed_at ?? 'unknown'}); confirm TVL near ${fmtBig(p.tvl_usd)} and the 7-day move ${gText}.`,
+    day: 0, tx: tx.verify,
     cost_usd: 0,
     minutes: 10,
   });
   // 3 Core action
   const fee = arch === 'dex' || arch === 'perps' ? Math.round(capital * 0.001 * 100) / 100 : 0;
   steps.push({
-    text: `${CORE_ACTION[arch](capStr)}.`,
-    cost_usd: Math.round((gas * 2 + fee) * 100) / 100,
+    text: `${CORE_ACTION[arch](capStr)}.${arch === 'rwa' ? ' Allow +1–3 days for KYC.' : ''}`,
+    day: 1, tx: tx.core,
+    cost_usd: Math.round((gas * tx.core + fee) * 100) / 100,
     minutes: arch === 'rwa' || arch === 'chain' ? 45 : 30,
     days: arch === 'rwa' ? 3 : undefined,
   });
   // 4 Recur
   steps.push({
     text: `Once a week for ${weeks} weeks: ${WEEKLY_ACT[arch]}.`,
-    cost_usd: Math.round(gas * weeks * 100) / 100,
+    day: `7–${hold}`, tx: tx.weekly,
+    cost_usd: Math.round(gas * tx.weekly * 100) / 100,
     minutes: 10 * weeks,
     days: hold,
   });
@@ -244,27 +251,31 @@ export function farmPlan(
       .sort((a, b) => a.gas - b.gas || 0)[1]!;
     steps.push({
       text: `Repeat a ${fmtUsd(round50(capital / 2))} position on ${second.name} to spread the airdrop footprint.`,
-      cost_usd: Math.round(gas * 2 * 100) / 100,
+      day: 2, tx: tx.breadth,
+      cost_usd: Math.round(gas * tx.breadth * 100) / 100,
       minutes: 15,
     });
   } else {
     steps.push({
       text: `Use a second product of ${p.name} (${SECOND_PRODUCT[arch]}) with ${fmtUsd(round50(capital / 2))} to spread the airdrop footprint.`,
-      cost_usd: Math.round(gas * 2 * 100) / 100,
+      day: 2, tx: tx.breadth,
+      cost_usd: Math.round(gas * tx.breadth * 100) / 100,
       minutes: 15,
     });
   }
   // 6 Risk / exit
   steps.push({
     text: `Withdraw if TVL drops below ${fmtBig(exitTvl * 1e6)} or a 7-day move is worse than -25%; never sign approvals outside the official app.`,
-    cost_usd: Math.round(gas * 100) / 100,
+    day: `0–${hold}`, tx: tx.exit,
+    cost_usd: Math.round(gas * tx.exit * 100) / 100,
     minutes: 5 * weeks,
   });
   // 7 Close (totals from steps 1-6)
   const gasSum = steps.reduce((a, s) => a + s.cost_usd, 0);
   const minSum = steps.reduce((a, s) => a + s.minutes, 0);
   steps.push({
-    text: `Total: ${capStr} at risk, about ${fmtUsd(gasSum)} gas, about ${fmtTime({ text: '', cost_usd: 0, minutes: minSum + 15 })} hands-on over ${hold} days. Claim only from the protocol's own page and log every transaction.`,
+    text: `Total: ${capStr} at risk, about ${fmtUsd(gasSum)} in gas and fees, about ${fmtTime({ minutes: minSum + 15 })} hands-on over ${hold} days. Claim only from the protocol's own page and log every transaction.`,
+    day: hold, tx: tx.close,
     cost_usd: 0,
     minutes: 15,
   });
@@ -272,6 +283,7 @@ export function farmPlan(
   return {
     steps,
     farm_steps,
+    totals: { spend: Math.round(gasSum * 100) / 100, capital, tx: txs, hours: (minSum + 15) / 60, hold },
     total: {
       cost_usd: Math.round((capital + gasSum) * 100) / 100,
       minutes: minSum + 15,
