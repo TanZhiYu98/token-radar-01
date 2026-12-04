@@ -1,8 +1,8 @@
-import { unpack, priced, fitScale, fitOdds, gMedians, heldout } from '../dashboard/model.js';
+import { unpack, priced, fitScale, gMedians, heldout } from '../dashboard/model.js';
 import { recordsToken } from './universe.ts';
 import type { Snapshot } from './snapshot.ts';
 
-export { score, peers, verdict, slugOrder } from '../dashboard/model.js';
+export { score, peers, slugOrder } from '../dashboard/model.js';
 
 export function calibrate(snap: Snapshot) {
   const categories = [...new Set(snap.protocols.map((p) => p.category ?? 'Other'))].sort().map((name) => ({ name }));
@@ -20,7 +20,6 @@ export function calibrate(snap: Snapshot) {
     categories, pool, points, growth, floor,
     bySlug: new Map(protocols.map((p) => [p.slug, p])),
     fit: fitScale(points, floor),
-    odds: fitOdds(protocols),
     checks: heldout(protocols, floor, growth),
   };
 }

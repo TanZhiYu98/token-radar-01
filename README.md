@@ -11,14 +11,14 @@ exclusion rules by an implied value, and writes the ranked board
 (`board.json`), the dashboard's data (`data.js`), a static offline dashboard
 (`dashboard/`) and the judge's dossier (`dossier.json`).
 
-Radar-3 fits a log-log TVL curve on the snapshot's 128 priced tokens and
-applies a capped tilt for 7-day growth relative to the category median.
-Category and time without a recorded token inform launch odds, which the
-dashboard shows alongside implied value and odds-weighted EV. Every ranked
-protocol has a seven-step farm plan with costs, transaction counts, and
-timing. The board, detail, model, and ledger views include a browser
-recompute of the published results. Each build also checks that it can
-produce identical board and data bytes twice in one process.
+Radar-4 fits a log-log TVL curve on the snapshot's 128 priced tokens and
+multiplies it by bounded, declared tilts for category-relative 7-day growth
+and time without a recorded token. With both tilts, the median held-out
+miss is ×3.53 pooled and ×2.99 walk-forward. Every ranked protocol has a
+seven-step farm plan with costs, transaction counts, and timing. The
+browser recomputes values and plans from shared source and checks them
+against the published rows. Each build checks that two in-process runs
+produce identical board and data bytes.
 
 Run: `mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>`
 

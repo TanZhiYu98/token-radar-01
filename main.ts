@@ -15,7 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardRow, buildData, gateCheck, publicRow } from './lib/board.ts';
-import { calibrate, score, slugOrder, verdict } from './lib/model.ts';
+import { calibrate, score, slugOrder } from './lib/model.ts';
 import { parseSnapshot, type Snapshot } from './lib/snapshot.ts';
 import { classify } from './lib/universe.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
@@ -47,11 +47,10 @@ function build(snap: Snapshot) {
   const universe = classify(snap);
   const cal = calibrate(snap);
   const candidates = universe.rank.map((p) => ({
-    p, slug: p.slug, value: score(cal.bySlug.get(p.slug)!, cal.fit, cal.odds, cal.floor, cal.growth),
+    p, slug: p.slug, value: score(cal.bySlug.get(p.slug)!, cal.fit, cal.floor, cal.growth),
   }));
   candidates.sort((a, b) => b.value.implied - a.value.implied || slugOrder(a, b));
-  const ranked = candidates.map(({ p, value }, i) => boardRow(p, i + 1, snap, cal, value));
-  const rows = ranked.map((row) => ({ ...row, verdict: verdict(row, ranked) }));
+  const rows = candidates.map(({ p, value }, i) => boardRow(p, i + 1, snap, cal, value));
   const data = buildData(snap, universe, cal, rows);
   const boardText = JSON.stringify({ model_version: data.meta.model_version, as_of: snap.as_of, rows: rows.map(publicRow) });
   return { rows, data, boardText, dataText: JSON.stringify(data) };
@@ -116,6 +115,6 @@ writeFileSync(
 );
 
 process.stdout.write(
-  `token radar: lanes ${Object.values(data.lanes).join(' + ')} = ${snapshot.protocols.length}; in-process double build identical ✓\n` +
+  `token radar: ${rows.length} ranked of ${snapshot.protocols.length}; in-process double build identical ✓\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

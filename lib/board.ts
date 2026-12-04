@@ -3,8 +3,8 @@
 
 import { type Protocol, type Snapshot } from './snapshot.ts';
 import { farmPlan } from './farm.ts';
-import { calibrate, peers, score, verdict } from './model.ts';
-import { tokenStems, type Universe } from './universe.ts';
+import { calibrate, peers, score } from './model.ts';
+import type { Universe } from './universe.ts';
 
 type Calibration = ReturnType<typeof calibrate>;
 
@@ -13,19 +13,18 @@ export function boardRow(p: Protocol, rank: number, snap: Snapshot, cal: Calibra
   const gMed = cal.growth.medians[proto.category] ?? cal.growth.global;
   const plan = farmPlan(p, snap.as_of, gMed);
   const lane = snap.watchlist.includes(p.slug) ? 'watchlist' : 'early';
-  const odds = Number(f.odds.toFixed(4));
   return {
     rank, slug: p.slug, name: p.name, implied_value_usd: f.implied, implied_usd: f.implied,
-    implied: f.implied, odds, launch_odds: odds, ev: f.ev, share_now: f.now,
+    implied: f.implied,
     lane, segment: lane, category: p.category, chains: p.chains, tvl_usd: p.tvl_usd,
     change_7d: p.change_7d, listed_at: p.listed_at, age_days: proto.age,
-    factors: { vfit: f.vfit, G: f.G, rc: f.rc, rb: f.rb, end: f.end },
+    factors: { vfit: f.vfit, G: f.G, A: f.A },
     peers: peers(proto, cal.points, cal.fit, cal.floor),
     steps: plan.steps, farm_steps: plan.farm_steps, plan_total: plan.total, totals: plan.totals,
   };
 }
 
-export type BoardRow = ReturnType<typeof boardRow> & { verdict: ReturnType<typeof verdict> };
+export type BoardRow = ReturnType<typeof boardRow>;
 
 export function publicRow({ steps: _steps, ...row }: BoardRow) {
   return row;
@@ -38,7 +37,6 @@ export function gateCheck(rows: BoardRow[], snap: Snapshot): string | null {
   const slugs = new Set(snap.protocols.map((p) => p.slug));
   const seen = new Set<string>();
   for (const r of rows) {
-    if (!(r.odds > 0 && r.odds <= 1 && r.ev <= r.implied)) return `invalid odds or EV for ${r.slug}`;
     if (!slugs.has(r.slug)) return `row slug ${r.slug} is not in the snapshot`;
     if (seen.has(r.slug)) return `row slug ${r.slug} appears twice`;
     seen.add(r.slug);
@@ -72,24 +70,21 @@ export function gateCheck(rows: BoardRow[], snap: Snapshot): string | null {
 }
 
 export function buildData(snap: Snapshot, uni: Universe, cal: Calibration, rows: BoardRow[]) {
-  const watchlist = rows.filter((r) => r.lane === 'watchlist').length;
-  const lanes = { watchlist, early: rows.length - watchlist, trades: uni.live.length, aside: uni.aside.length };
   const slugs = [...rows, ...uni.live, ...uni.aside.map(({ p }) => p)].map((p) => p.slug);
   if (slugs.length !== snap.protocols.length || new Set(slugs).size !== slugs.length) {
-    throw new Error('ledger lanes must partition the snapshot');
+    throw new Error('board and live views must partition the snapshot');
   }
   return {
     meta: {
-      as_of: snap.as_of, source: snap.source, floor: snap.floor_usd, model_version: 'radar-3',
-      counts: { protocols: slugs.length, watchlist: snap.watchlist.length, ranked: rows.length, live: lanes.trades, aside: lanes.aside },
+      as_of: snap.as_of, source: snap.source, floor: snap.floor_usd, model_version: 'radar-4',
+      counts: { protocols: slugs.length, watchlist: snap.watchlist.length, ranked: rows.length, live: uni.live.length, aside: uni.aside.length },
     },
-    cal: { gAll: cal.growth.global, stems: [...tokenStems(uni.live)].sort() },
-    categories: cal.categories.map(({ name }) => ({ name, gMed: cal.growth.medians[name] ?? cal.growth.global })),
-    watchlist: snap.watchlist, rows, lanes, pool: cal.pool, fit: cal.fit, odds: cal.odds, checks: cal.checks,
+    categories: cal.categories,
+    watchlist: snap.watchlist, rows, pool: cal.pool, fit: cal.fit, checks: cal.checks,
     live: uni.live.map((p) => ({
       slug: p.slug, name: p.name, category: p.category, chains: p.chains, tvl: p.tvl_usd,
-      mcap: p.mcap_usd, symbol: p.symbol, change_7d: p.change_7d, odds: 1,
-      model: score(cal.bySlug.get(p.slug)!, cal.fit, cal.odds, cal.floor, cal.growth).implied,
+      mcap: p.mcap_usd, symbol: p.symbol, change_7d: p.change_7d,
+      model: score(cal.bySlug.get(p.slug)!, cal.fit, cal.floor, cal.growth).implied,
     })),
     aside: uni.aside.map(({ p, reason }) => ({ slug: p.slug, name: p.name, category: p.category, tvl: p.tvl_usd, reason })),
   };
